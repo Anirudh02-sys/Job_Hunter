@@ -35,7 +35,17 @@ SUBJECT_COMPANY_PATTERNS = [
 # as "interview" just because the body says "next steps"
 RULES: List[Tuple[str, List[str], bool]] = [
     # (status, keywords, subject_only)
-    # Applied (confirmation) — check subject keywords, high confidence
+    # Applied — body keywords (role often only in body, e.g. Apple)
+    (
+        "applied",
+        [
+            "received your resume",
+            "we just received your resume",
+            "we received your resume",
+        ],
+        False,
+    ),
+    # Applied — subject keywords
     (
         "applied",
         [
@@ -57,7 +67,7 @@ RULES: List[Tuple[str, List[str], bool]] = [
             "keep track of your application",
             "thank you for your application to",
         ],
-        True,  # subject-only matching
+        True,
     ),
     # Rejected — check full body
     (
@@ -150,10 +160,11 @@ def classify_email(subject: str, body: str, sender: str) -> Classification:
     subject_norm = _normalize_text(subject)
     full_norm = _normalize_text(f"{subject} {body}")
 
+    rejection_keywords = next(kws for status, kws, _ in RULES if status == "rejected")
+
     # Check rejection in full body first — some rejections have "Thank you for
     # your application" in the subject but rejection language in the body.
-    _, reject_kws, _ = RULES[1]  # index 1 = rejected
-    is_rejection = any(kw in full_norm for kw in reject_kws)
+    is_rejection = any(kw in full_norm for kw in rejection_keywords)
 
     event_type = None
     if is_rejection:
@@ -171,7 +182,7 @@ def classify_email(subject: str, body: str, sender: str) -> Classification:
         return Classification(is_job_email=False, event_type=None, company=None, role=None)
 
     company = _extract_company(subject, sender)
-    role = _extract_role(subject, sender)
+    role = _extract_role(subject, body, sender)
 
     return Classification(
         is_job_email=True,
@@ -252,7 +263,7 @@ def _clean_company_name(name: str) -> str:
     # Remove common suffixes
     name = re.sub(
         r"\s*(careers|recruiting|talent|hr|jobs|hiring team|team|"
-        r"human resources|workday|notifications?|emerging)\s*$",
+        r"human resources|workday|notifications?|emerging|worldwide)\s*$",
         "", name, flags=re.IGNORECASE,
     )
     # Remove leading "a job at" type prefixes
@@ -278,21 +289,23 @@ def _clean_company_name(name: str) -> str:
     return name.title() if name else ""
 
 
-def _extract_role(subject: str, sender: str) -> Optional[str]:
+def _extract_role(subject: str, body: str, sender: str) -> Optional[str]:
+    text = f"{subject} {body}"
     patterns = [
+        # Apple: "received your resume for the following role: Software Engineer..."
+        r"received your resume for the following role:\s*(.+?)(?:\s+\d{5,}|\s*\.|\s*$)",
+        r"following role:\s*(.+?)(?:\s+\d{5,}|\s*\.|\s*$)",
         # Uber: "application for Software Engineer"
         r"application for\s+(.+?)(?:\s+opportunity|\s+at\s+|\s*$)",
         # 1X: "applying to 1X! (AI Researcher)"
         r"applying to .+?\((.+?)\)",
         # Workday: "| R2621700 Data Scientist - Agentic AI / ML role"
         r"\|\s*(?:R\d+\s+)?(.+?)(?:\s+role)?\s*$",
-        # "Application for <role> at <company>"
         r"application\s+for\s+(.+?)\s+at\s+",
-        # "for AI Engineer – 31152145"
         r":\s+(.+?)(?:\s*[-–]\s*\d+)?\s*$",
     ]
     for pattern in patterns:
-        match = re.search(pattern, subject, re.IGNORECASE)
+        match = re.search(pattern, text, re.IGNORECASE)
         if match:
             role = match.group(1).strip().strip("-–|:").strip()
             # Filter out non-role content

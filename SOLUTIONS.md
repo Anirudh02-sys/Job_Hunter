@@ -102,6 +102,35 @@ Reference: U-M ITS, "Sign In to U-M Google" — U-M Google uses Okta SSO and rec
 
 ---
 
+## 7. Apple / corporate recruiting emails missed
+
+**Symptom:** Apple confirmation ("Thanks for your interest in Apple" / "received your resume for the following role") was not synced.
+
+**Root causes:**
+- Gmail search queries did not include `apple.com` / `email.apple.com` or "thanks for your interest" subjects.
+- Classifier only matched "thank you for applying" in subject, not body phrases like "received your resume".
+- Role lives in body (`following role: Software Engineer...`), not subject.
+- Bug: rejection pre-check used `RULES[1]` after adding body-applied rules at index 0, so applied subject keywords were treated as rejection signals.
+
+**Fixes:**
+- Added Gmail queries for Apple domains, "thanks for your interest", "received your resume", and recruiting senders.
+- Body-first applied keywords; Apple role extraction from `following role:` pattern.
+- Rejection keyword lookup by status name instead of hard-coded index.
+
+---
+
+## 8. Incremental sync (last synced date)
+
+**Symptom:** Every sync re-scanned 90 days of Gmail (~176 emails). DB deduped by `message_id` but API calls were wasteful.
+
+**Fix:**
+- `sync_metadata` table stores `last_synced_at`.
+- **Sync New** fetches only since last sync (minus 1-day buffer for Gmail date granularity).
+- **Full Resync** re-runs 90-day lookback (first sync or manual refresh).
+- Dashboard shows last sync time; flash message reports scanned / new / duplicate counts.
+
+---
+
 ## Quick reference
 
 | Issue | Fix |

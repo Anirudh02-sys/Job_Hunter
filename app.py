@@ -30,6 +30,7 @@ db.init_db()
 def dashboard():
     applications = db.get_all_applications()
     stats = db.get_stats()
+    last_sync = db.get_last_synced_at()
     return render_template(
         "index.html",
         applications=applications,
@@ -37,6 +38,7 @@ def dashboard():
         configured=is_configured(),
         has_client_config=has_client_config(),
         connected_email=get_connected_email() if is_connected() else None,
+        last_synced_at=last_sync.strftime("%b %d, %Y %I:%M %p") if last_sync else None,
     )
 
 
@@ -111,11 +113,17 @@ def sync():
         )
         return redirect(url_for("dashboard"))
 
+    full_sync = request.form.get("full_sync") == "1"
+
     try:
-        emails = fetch_recent_emails()
+        last_sync = db.get_last_synced_at()
+        since_date = last_sync.date() if last_sync and not full_sync else None
+        emails, effective_since = fetch_recent_emails(since_date=since_date, full_sync=full_sync)
+
         new_count = 0
         skipped = 0
         matched = 0
+        duplicate_count = 0
 
         for email in emails:
             result = classify_email(
@@ -140,11 +148,17 @@ def sync():
             )
             if inserted:
                 new_count += 1
+            else:
+                duplicate_count += 1
 
+        db.set_last_synced_at()
+
+        mode = "Full sync" if full_sync or not last_sync else "Incremental sync"
         flash(
-            f"Scanned {len(emails)} emails. {matched} job-related, "
-            f"{new_count} new events saved, {skipped} skipped.",
-            "success" if matched > 0 else "error",
+            f"{mode} (since {effective_since.isoformat()}): scanned {len(emails)} emails, "
+            f"{matched} job-related, {new_count} new saved, {duplicate_count} already in DB, "
+            f"{skipped} skipped.",
+            "success" if matched > 0 or len(emails) == 0 else "error",
         )
     except ValueError as e:
         flash(str(e), "error")

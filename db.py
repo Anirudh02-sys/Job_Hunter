@@ -50,12 +50,20 @@ def init_db():
                 message_id TEXT UNIQUE,
                 FOREIGN KEY (application_id) REFERENCES applications(id)
             );
+
+            CREATE TABLE IF NOT EXISTS sync_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         # Migrate existing DBs
         cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
         if "email_body" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN email_body TEXT")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sync_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
 
 
 def _normalize_key(company: str, role: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -238,3 +246,33 @@ def get_stats() -> dict:
         "rejected": sum(1 for a in apps if a["status"] == "rejected"),
         "offer": sum(1 for a in apps if a["status"] == "offer"),
     }
+
+
+def get_last_synced_at() -> Optional[datetime]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT value FROM sync_metadata WHERE key = 'last_synced_at'"
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            return datetime.fromisoformat(row["value"])
+        except ValueError:
+            return None
+
+
+def set_last_synced_at(when: Optional[datetime] = None) -> None:
+    when = when or datetime.utcnow()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO sync_metadata (key, value) VALUES ('last_synced_at', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (when.isoformat(),),
+        )
+
+
+def count_events() -> int:
+    with get_conn() as conn:
+        return conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]

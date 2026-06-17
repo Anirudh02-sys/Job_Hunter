@@ -1,10 +1,10 @@
 import base64
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from html import unescape
-from typing import List
+from typing import List, Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -25,16 +25,21 @@ JOB_SEARCH_QUERIES = [
     "from:bamboohr.com",
     "from:taleo.net",
     "from:eightfold.ai",
+    "from:apple.com",
+    "from:email.apple.com",
     "from:linkedin.com subject:(application OR applied OR interview OR position)",
     "from:indeed.com subject:(application OR applied OR interview)",
     "subject:(application received OR application confirmation)",
     "subject:(thank you for applying)",
+    "subject:(thanks for your interest)",
     "subject:(we received your application)",
+    "subject:(received your resume)",
     "subject:(interview OR phone screen OR coding challenge OR technical screen)",
     "subject:(unfortunately OR regret to inform OR not moving forward OR position has been filled)",
     "subject:(pleased to offer OR offer letter OR excited to offer)",
     "subject:(next steps) from:(careers OR recruiting OR talent OR jobs OR hiring)",
     "subject:(your application) from:(careers OR recruiting OR talent OR jobs OR noreply OR no-reply)",
+    "from:(recruiting OR careers OR talent) subject:(thank OR received OR application OR resume)",
 ]
 
 
@@ -86,7 +91,11 @@ def _extract_body(payload: dict) -> str:
     return plain_text or html_text
 
 
-def fetch_recent_emails() -> List[dict]:
+def fetch_recent_emails(since_date: Optional[date] = None, full_sync: bool = False) -> Tuple[List[dict], date]:
+    """Fetch job-related emails since *since_date* (or LOOKBACK_DAYS on full sync).
+
+    Returns (emails, effective_since_date).
+    """
     if not is_connected():
         raise ValueError(
             "Gmail not connected. Click 'Connect Gmail' on the dashboard and sign in "
@@ -94,8 +103,13 @@ def fetch_recent_emails() -> List[dict]:
         )
 
     lookback_days = int(os.getenv("LOOKBACK_DAYS", "90"))
-    since_date = date.today() - timedelta(days=lookback_days)
-    date_filter = f"after:{since_date.strftime('%Y/%m/%d')}"
+    if full_sync or since_date is None:
+        effective_since = date.today() - timedelta(days=lookback_days)
+    else:
+        # 1-day buffer so same-day emails aren't missed (Gmail after: is date-only)
+        effective_since = since_date - timedelta(days=1)
+
+    date_filter = f"after:{effective_since.strftime('%Y/%m/%d')}"
 
     # Combine targeted job queries with OR, then AND with the date filter
     combined_job_query = " OR ".join(f"({q})" for q in JOB_SEARCH_QUERIES)
@@ -150,7 +164,7 @@ def fetch_recent_emails() -> List[dict]:
         if not page_token:
             break
 
-    return emails
+    return emails, effective_since
 
 
 def is_configured() -> bool:
