@@ -1,0 +1,159 @@
+import os
+
+# Allow OAuth over http://localhost for local development (oauthlib rejects http by default).
+os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
+from dotenv import load_dotenv
+from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
+
+import db
+from classifier import classify_email
+from email_client import fetch_recent_emails, is_configured
+from gmail_auth import (
+    create_auth_flow,
+    get_connected_email,
+    has_client_config,
+    is_connected,
+    save_credentials,
+)
+
+load_dotenv()
+
+app = Flask(__name__)
+app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key")
+
+db.init_db()
+
+
+@app.route("/")
+def dashboard():
+    applications = db.get_all_applications()
+    stats = db.get_stats()
+    return render_template(
+        "index.html",
+        applications=applications,
+        stats=stats,
+        configured=is_configured(),
+        has_client_config=has_client_config(),
+        connected_email=get_connected_email() if is_connected() else None,
+    )
+
+
+@app.route("/api/applications/<int:app_id>")
+def api_application(app_id):
+    app_rec = db.get_application(app_id)
+    if not app_rec:
+        return jsonify({"error": "Not found"}), 404
+    events = db.get_events_for_application(app_id)
+    return jsonify({"application": app_rec, "events": events})
+
+
+@app.route("/api/applications/<int:app_id>/role", methods=["PATCH"])
+def api_update_role(app_id):
+    data = request.get_json(silent=True) or {}
+    role = data.get("role", "").strip()
+    if not db.get_application(app_id):
+        return jsonify({"error": "Not found"}), 404
+    db.update_role(app_id, role)
+    return jsonify({"ok": True, "role": role or None})
+
+
+@app.route("/auth/login")
+def auth_login():
+    if not has_client_config():
+        flash(
+            "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env first. "
+            "See the setup steps on the dashboard.",
+            "error",
+        )
+        return redirect(url_for("dashboard"))
+
+    flow = create_auth_flow()
+    authorization_url, state = flow.authorization_url(
+        access_type="offline",
+        include_granted_scopes="true",
+        prompt="consent",
+    )
+    session["oauth_state"] = state
+    session["oauth_code_verifier"] = flow.code_verifier
+    return redirect(authorization_url)
+
+
+@app.route("/auth/callback")
+def auth_callback():
+    if not has_client_config():
+        flash("Google OAuth is not configured.", "error")
+        return redirect(url_for("dashboard"))
+
+    state = session.pop("oauth_state", None)
+    code_verifier = session.pop("oauth_code_verifier", None)
+    if not code_verifier:
+        flash("OAuth session expired. Please click Connect Gmail again.", "error")
+        return redirect(url_for("dashboard"))
+
+    flow = create_auth_flow(state=state)
+    flow.code_verifier = code_verifier
+    flow.fetch_token(authorization_response=request.url)
+
+    save_credentials(flow.credentials)
+    flash("Gmail connected successfully. Click Sync Emails to import your applications.", "success")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/sync", methods=["POST"])
+def sync():
+    if not is_configured():
+        flash(
+            "Gmail not connected. Click 'Connect Gmail' and sign in through your browser "
+            "(Okta/2FA will work there).",
+            "error",
+        )
+        return redirect(url_for("dashboard"))
+
+    try:
+        emails = fetch_recent_emails()
+        new_count = 0
+        skipped = 0
+        matched = 0
+
+        for email in emails:
+            result = classify_email(
+                subject=email["subject"],
+                body=email["body"],
+                sender=email["from"],
+            )
+            if not result.is_job_email or not result.company:
+                skipped += 1
+                continue
+
+            matched += 1
+            inserted = db.upsert_event(
+                company=result.company,
+                role=result.role,
+                event_type=result.event_type,
+                email_subject=email["subject"],
+                email_from=email["from"],
+                email_date=email["date"],
+                message_id=email["message_id"],
+                email_body=email.get("body", ""),
+            )
+            if inserted:
+                new_count += 1
+
+        flash(
+            f"Scanned {len(emails)} emails. {matched} job-related, "
+            f"{new_count} new events saved, {skipped} skipped.",
+            "success" if matched > 0 else "error",
+        )
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Sync failed: {e}", "error")
+
+    return redirect(url_for("dashboard"))
+
+
+if __name__ == "__main__":
+    port = int(os.getenv("PORT", "5050"))
+    app.run(debug=True, host="127.0.0.1", port=port)
