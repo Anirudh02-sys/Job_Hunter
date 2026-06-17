@@ -1,4 +1,6 @@
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 # Allow OAuth over http://localhost for local development (oauthlib rejects http by default).
 os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
@@ -25,6 +27,14 @@ app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key")
 
 db.init_db()
 
+EASTERN = ZoneInfo("America/New_York")
+
+
+def _format_eastern(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    return dt.astimezone(EASTERN).strftime("%b %d, %Y %I:%M %p %Z")
+
 
 @app.route("/")
 def dashboard():
@@ -38,7 +48,7 @@ def dashboard():
         configured=is_configured(),
         has_client_config=has_client_config(),
         connected_email=get_connected_email() if is_connected() else None,
-        last_synced_at=last_sync.strftime("%b %d, %Y %I:%M %p") if last_sync else None,
+        last_synced_at=_format_eastern(last_sync) if last_sync else None,
     )
 
 
