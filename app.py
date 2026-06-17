@@ -12,6 +12,7 @@ from flask import Flask, flash, jsonify, redirect, render_template, request, ses
 import db
 from classifier import classify_email
 from email_client import fetch_recent_emails, is_configured
+from ollama_extractor import is_ollama_available
 from gmail_auth import (
     create_auth_flow,
     get_connected_email,
@@ -39,16 +40,19 @@ def _format_eastern(dt: datetime) -> str:
 @app.route("/")
 def dashboard():
     applications = db.get_all_applications()
+    companies = db.group_applications_by_company(applications)
     stats = db.get_stats()
     last_sync = db.get_last_synced_at()
     return render_template(
         "index.html",
         applications=applications,
+        companies=companies,
         stats=stats,
         configured=is_configured(),
         has_client_config=has_client_config(),
         connected_email=get_connected_email() if is_connected() else None,
         last_synced_at=_format_eastern(last_sync) if last_sync else None,
+        ollama_available=is_ollama_available(),
     )
 
 
@@ -149,6 +153,7 @@ def sync():
             inserted = db.upsert_event(
                 company=result.company,
                 role=result.role,
+                req_id=result.req_id,
                 event_type=result.event_type,
                 email_subject=email["subject"],
                 email_from=email["from"],

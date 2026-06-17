@@ -1,17 +1,21 @@
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 DB_PATH = str(Path(__file__).resolve().parent / "jobs.db")
 
 STATUS_PRECEDENCE = {
+    "pending_review": 0,
     "applied": 1,
     "interview": 2,
     "rejected": 3,
     "offer": 4,
 }
+
+ACTIVE_STATUSES = ("applied", "interview", "pending_review", "offer")
 
 
 @contextmanager
@@ -33,10 +37,12 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 company TEXT NOT NULL,
                 role TEXT,
+                req_id TEXT,
+                application_key TEXT UNIQUE,
                 status TEXT NOT NULL DEFAULT 'applied',
+                pending_review INTEGER NOT NULL DEFAULT 0,
                 last_event_date TEXT,
-                first_seen TEXT NOT NULL,
-                UNIQUE(company, role)
+                first_seen TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS events (
@@ -57,7 +63,7 @@ def init_db():
             );
             """
         )
-        # Migrate existing DBs
+        _migrate_applications(conn)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
         if "email_body" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN email_body TEXT")
@@ -66,14 +72,163 @@ def init_db():
         )
 
 
+def _migrate_applications(conn: sqlite3.Connection) -> None:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(applications)").fetchall()}
+    if not cols:
+        return
+
+    if "req_id" not in cols:
+        conn.execute("ALTER TABLE applications ADD COLUMN req_id TEXT")
+    if "application_key" not in cols:
+        conn.execute("ALTER TABLE applications ADD COLUMN application_key TEXT")
+    if "pending_review" not in cols:
+        conn.execute("ALTER TABLE applications ADD COLUMN pending_review INTEGER NOT NULL DEFAULT 0")
+
+    rows = conn.execute(
+        "SELECT id, company, role, application_key FROM applications WHERE application_key IS NULL"
+    ).fetchall()
+    for row in rows:
+        company_key, role_key = _normalize_key(row["company"], row["role"])
+        if role_key:
+            key = _application_key(company_key, role_key, None)
+        else:
+            key = f"{company_key}|legacy:{row['id']}"
+        conn.execute(
+            "UPDATE applications SET application_key = ? WHERE id = ?",
+            (key, row["id"]),
+        )
+
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_key ON applications(application_key)"
+    )
+
+
 def _normalize_key(company: str, role: Optional[str]) -> Tuple[str, Optional[str]]:
-    return company.strip().lower(), (role.strip() if role else None)
+    company_key = company.strip().lower()
+    role_key = role.strip().lower() if role else None
+    return company_key, role_key
 
 
-def _compute_status(event_types: List[str]) -> str:
+def _application_key(company_key: str, role: Optional[str], req_id: Optional[str]) -> str:
+    if req_id:
+        return f"{company_key}|req:{req_id.strip().lower()}"
+    if role:
+        return f"{company_key}|role:{role.strip().lower()}"
+    raise ValueError("role or req_id required for application_key")
+
+
+def _ambiguous_key(company_key: str) -> str:
+    return f"{company_key}|__ambiguous__"
+
+
+def _compute_status(event_types: List[str], pending_review: bool) -> str:
+    if pending_review and not any(
+        STATUS_PRECEDENCE.get(t, 0) >= STATUS_PRECEDENCE["rejected"] for t in event_types
+    ):
+        return "pending_review"
     if not event_types:
         return "applied"
     return max(event_types, key=lambda t: STATUS_PRECEDENCE.get(t, 0))
+
+
+def _get_active_applications(conn: sqlite3.Connection, company_key: str) -> List[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT id, company, role, req_id, status, pending_review
+        FROM applications
+        WHERE lower(company) = ? AND status IN ({})
+        ORDER BY last_event_date DESC NULLS LAST, id DESC
+        """.format(",".join("?" * len(ACTIVE_STATUSES))),
+        (company_key, *ACTIVE_STATUSES),
+    ).fetchall()
+
+
+def _resolve_application_id(
+    conn: sqlite3.Connection,
+    company: str,
+    role: Optional[str],
+    req_id: Optional[str],
+    now: str,
+) -> Tuple[int, bool]:
+    """Return (application_id, pending_review_flag)."""
+    company_key, role_key = _normalize_key(company, role)
+    company_display = company.strip()
+
+    if req_id:
+        key = _application_key(company_key, None, req_id)
+        row = conn.execute(
+            "SELECT id FROM applications WHERE application_key = ?", (key,)
+        ).fetchone()
+        if row:
+            return row["id"], False
+        cursor = conn.execute(
+            """
+            INSERT INTO applications
+                (company, role, req_id, application_key, status, pending_review, last_event_date, first_seen)
+            VALUES (?, ?, ?, ?, 'applied', 0, NULL, ?)
+            """,
+            (company_display, role, req_id, key, now),
+        )
+        return cursor.lastrowid, False
+
+    if role_key:
+        key = _application_key(company_key, role, None)
+        row = conn.execute(
+            "SELECT id FROM applications WHERE application_key = ?", (key,)
+        ).fetchone()
+        if row:
+            return row["id"], False
+        cursor = conn.execute(
+            """
+            INSERT INTO applications
+                (company, role, req_id, application_key, status, pending_review, last_event_date, first_seen)
+            VALUES (?, ?, NULL, ?, 'applied', 0, NULL, ?)
+            """,
+            (company_display, role.strip(), key, now),
+        )
+        return cursor.lastrowid, False
+
+    active = _get_active_applications(conn, company_key)
+    if len(active) == 1:
+        return active[0]["id"], False
+
+    if len(active) == 0:
+        unroled_key = f"{company_key}|__unroled__"
+        row = conn.execute(
+            "SELECT id FROM applications WHERE application_key = ?", (unroled_key,)
+        ).fetchone()
+        if row:
+            return row["id"], False
+        cursor = conn.execute(
+            """
+            INSERT INTO applications
+                (company, role, req_id, application_key, status, pending_review, last_event_date, first_seen)
+            VALUES (?, NULL, NULL, ?, 'applied', 0, NULL, ?)
+            """,
+            (company_display, unroled_key, now),
+        )
+        return cursor.lastrowid, False
+
+    pending_key = _ambiguous_key(company_key)
+    row = conn.execute(
+        "SELECT id FROM applications WHERE application_key = ?", (pending_key,)
+    ).fetchone()
+    if row:
+        conn.execute(
+            "UPDATE applications SET pending_review = 1, status = 'pending_review' WHERE id = ?",
+            (row["id"],),
+        )
+        return row["id"], True
+
+    cursor = conn.execute(
+        """
+        INSERT INTO applications
+            (company, role, req_id, application_key, status, pending_review, last_event_date, first_seen)
+        VALUES (?, NULL, NULL, ?, 'pending_review', 1, NULL, ?)
+        """,
+        (company_display, pending_key, now),
+    )
+    return cursor.lastrowid, True
 
 
 def upsert_event(
@@ -85,9 +240,9 @@ def upsert_event(
     email_date: str,
     message_id: str,
     email_body: str = "",
+    req_id: Optional[str] = None,
 ) -> bool:
     """Insert event if message_id is new. Returns True if inserted."""
-    company_key, role_key = _normalize_key(company, role)
     now = datetime.utcnow().isoformat()
 
     with get_conn() as conn:
@@ -97,29 +252,7 @@ def upsert_event(
         if existing:
             return False
 
-        if role_key:
-            app = conn.execute(
-                "SELECT id FROM applications WHERE lower(company) = ? AND lower(role) = ?",
-                (company_key, role_key.lower()),
-            ).fetchone()
-        else:
-            # No role: match any existing record for this company
-            app = conn.execute(
-                "SELECT id FROM applications WHERE lower(company) = ? ORDER BY id LIMIT 1",
-                (company_key,),
-            ).fetchone()
-
-        if app:
-            app_id = app["id"]
-        else:
-            cursor = conn.execute(
-                """
-                INSERT INTO applications (company, role, status, last_event_date, first_seen)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (company.strip(), role, event_type, email_date, now),
-            )
-            app_id = cursor.lastrowid
+        app_id, is_pending = _resolve_application_id(conn, company, role, req_id, now)
 
         conn.execute(
             """
@@ -129,12 +262,21 @@ def upsert_event(
             (app_id, event_type, email_subject, email_from, email_date, email_body[:2000], message_id),
         )
 
-        # Backfill role on application if we learned one later
-        if role_key:
+        if role and not is_pending:
             conn.execute(
-                "UPDATE applications SET role = ? WHERE id = ? AND (role IS NULL OR role = '')",
+                "UPDATE applications SET role = ?, pending_review = 0 WHERE id = ? AND (role IS NULL OR role = '')",
                 (role, app_id),
             )
+        if req_id:
+            conn.execute(
+                "UPDATE applications SET req_id = ? WHERE id = ? AND (req_id IS NULL OR req_id = '')",
+                (req_id, app_id),
+            )
+
+        app_row = conn.execute(
+            "SELECT pending_review, application_key FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        is_ambiguous = app_row["application_key"].endswith("|__ambiguous__")
 
         event_types = [
             row["type"]
@@ -142,7 +284,13 @@ def upsert_event(
                 "SELECT type FROM events WHERE application_id = ?", (app_id,)
             ).fetchall()
         ]
-        status = _compute_status(event_types)
+
+        if is_ambiguous:
+            status = "pending_review"
+            pending_flag = 1
+        else:
+            pending_flag = 0
+            status = _compute_status(event_types, False)
         latest_date = conn.execute(
             "SELECT MAX(email_date) AS d FROM events WHERE application_id = ?",
             (app_id,),
@@ -150,10 +298,10 @@ def upsert_event(
 
         conn.execute(
             """
-            UPDATE applications SET status = ?, last_event_date = ?
+            UPDATE applications SET status = ?, last_event_date = ?, pending_review = ?
             WHERE id = ?
             """,
-            (status, latest_date, app_id),
+            (status, latest_date, pending_flag, app_id),
         )
         return True
 
@@ -162,7 +310,8 @@ def get_all_applications() -> List[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT a.id, a.company, a.role, a.status, a.last_event_date, a.first_seen,
+            SELECT a.id, a.company, a.role, a.req_id, a.status, a.pending_review,
+                   a.last_event_date, a.first_seen,
                    COUNT(e.id) as event_count,
                    MIN(e.email_date) as first_event_date,
                    (SELECT email_subject FROM events
@@ -182,11 +331,31 @@ def get_all_applications() -> List[dict]:
         return result
 
 
+def group_applications_by_company(applications: Optional[List[dict]] = None) -> List[dict]:
+    apps = applications if applications is not None else get_all_applications()
+    groups: Dict[str, dict] = {}
+    for app in apps:
+        company = app["company"]
+        if company not in groups:
+            groups[company] = {
+                "company": company,
+                "applications": [],
+                "latest_update": "",
+                "role_count": 0,
+            }
+        groups[company]["applications"].append(app)
+        groups[company]["role_count"] += 1
+        if (app.get("last_event_date") or "") > groups[company]["latest_update"]:
+            groups[company]["latest_update"] = app.get("last_event_date") or ""
+
+    grouped = list(groups.values())
+    grouped.sort(key=lambda g: g["latest_update"], reverse=True)
+    return grouped
+
+
 def _role_from_subject(subject: str) -> Optional[str]:
-    """Extract a readable role hint from email subject when role field is empty."""
     if not subject:
         return None
-    import re
     patterns = [
         r"application for\s+(.+?)(?:\s+at\s+|\s+opportunity|\s*$)",
         r"applying to .+?\((.+?)\)",
@@ -222,7 +391,11 @@ def get_events_for_application(app_id: int) -> List[dict]:
 def get_application(app_id: int) -> Optional[dict]:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id, company, role, status, last_event_date, first_seen FROM applications WHERE id = ?",
+            """
+            SELECT id, company, role, req_id, status, pending_review,
+                   last_event_date, first_seen
+            FROM applications WHERE id = ?
+            """,
             (app_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -230,11 +403,44 @@ def get_application(app_id: int) -> Optional[dict]:
 
 def update_role(app_id: int, role: str) -> bool:
     with get_conn() as conn:
-        cur = conn.execute(
-            "UPDATE applications SET role = ? WHERE id = ?",
-            (role.strip() or None, app_id),
-        )
-        return cur.rowcount > 0
+        row = conn.execute(
+            "SELECT company, role, req_id FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        if not row:
+            return False
+
+        role = role.strip() or None
+        company_key, _ = _normalize_key(row["company"], role)
+        req_id = row["req_id"]
+
+        if role and not req_id:
+            new_key = _application_key(company_key, role, None)
+            conflict = conn.execute(
+                "SELECT id FROM applications WHERE application_key = ? AND id != ?",
+                (new_key, app_id),
+            ).fetchone()
+            if conflict:
+                return False
+            conn.execute(
+                """
+                UPDATE applications
+                SET role = ?, application_key = ?, pending_review = 0,
+                    status = CASE WHEN status = 'pending_review' THEN 'applied' ELSE status END
+                WHERE id = ?
+                """,
+                (role, new_key, app_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE applications
+                SET role = ?, pending_review = 0,
+                    status = CASE WHEN status = 'pending_review' THEN 'applied' ELSE status END
+                WHERE id = ?
+                """,
+                (role, app_id),
+            )
+        return True
 
 
 def get_stats() -> dict:
@@ -245,6 +451,7 @@ def get_stats() -> dict:
         "interview": sum(1 for a in apps if a["status"] == "interview"),
         "rejected": sum(1 for a in apps if a["status"] == "rejected"),
         "offer": sum(1 for a in apps if a["status"] == "offer"),
+        "pending_review": sum(1 for a in apps if a["status"] == "pending_review"),
     }
 
 

@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from ollama_extractor import extract_job_details, is_ollama_available
 from search_queries import get_ats_domains
 
 ATS_DOMAINS = get_ats_domains()
@@ -137,6 +138,7 @@ class Classification:
     event_type: Optional[str]
     company: Optional[str]
     role: Optional[str]
+    req_id: Optional[str] = None
 
 
 def _normalize_text(text: str) -> str:
@@ -166,16 +168,29 @@ def classify_email(subject: str, body: str, sender: str) -> Classification:
                 break
 
     if not event_type:
-        return Classification(is_job_email=False, event_type=None, company=None, role=None)
+        return Classification(is_job_email=False, event_type=None, company=None, role=None, req_id=None)
 
     company = _extract_company(subject, sender)
     role = _extract_role(subject, body, sender)
+    req_id = _extract_req_id(subject, body)
+
+    # Local LLM fills gaps when regex misses company/role/req_id
+    if is_ollama_available():
+        llm = extract_job_details(subject, body, sender)
+        if llm:
+            if llm.get("company") and (not company or company == "Unknown Company"):
+                company = _clean_company_name(llm["company"]) or company
+            if llm.get("role") and not role:
+                role = llm["role"]
+            if llm.get("req_id") and not req_id:
+                req_id = llm["req_id"]
 
     return Classification(
         is_job_email=True,
         event_type=event_type,
         company=company,
         role=role,
+        req_id=req_id,
     )
 
 
@@ -307,6 +322,22 @@ def _extract_role(subject: str, body: str, sender: str) -> Optional[str]:
             if any(p in role_lower for p in skip_phrases):
                 continue
             return role
+    return None
+
+
+def _extract_req_id(subject: str, body: str) -> Optional[str]:
+    text = f"{subject} {body}"
+    patterns = [
+        r"\b(R\d{4,})\b",
+        r"requisition(?:\s+id)?[:\s#]+([A-Z0-9-]+)",
+        r"req(?:uisition)?[:\s#]+([A-Z0-9-]+)",
+        r"job\s+id[:\s#]+([A-Z0-9-]+)",
+        r"following role:\s*.+?\s+(\d{6,})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(1).upper()
     return None
 
 

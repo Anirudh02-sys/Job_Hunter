@@ -34,7 +34,7 @@
     .sync-btn-secondary:hover { background: #e8e8ed; }
     .connect-btn { background: #34a853; color: white; text-decoration: none; display: inline-block; }
     .stats {
-      display: grid; grid-template-columns: repeat(5, 1fr);
+      display: grid; grid-template-columns: repeat(6, 1fr);
       gap: 1rem; margin-bottom: 1.5rem;
     }
     .stat-card {
@@ -63,20 +63,7 @@
     }
     .search-bar input:focus { border-color: #0071e3; }
     .result-count { font-size: 0.85rem; color: #86868b; margin-bottom: 0.75rem; }
-    .table-wrapper {
-      background: white; border-radius: 12px; overflow: hidden;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-    }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 0.75rem 1rem; border-bottom: 1px solid #f0f0f0; }
-    th {
-      font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em;
-      color: #86868b; font-weight: 600; background: white;
-    }
-    tr.app-row { cursor: pointer; transition: background 0.1s; }
-    tr.app-row:hover { background: #f0f4ff; }
-    tr.app-row.active { background: #e8f0fe; }
-    tr:last-child td { border-bottom: none; }
+    .empty { text-align: center; padding: 3rem; color: #86868b; }
     .badge {
       display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px;
       font-size: 0.75rem; font-weight: 500; text-transform: capitalize;
@@ -85,12 +72,39 @@
     .badge.interview { background: #fef7e0; color: #e37400; }
     .badge.rejected { background: #fce8e6; color: #d93025; }
     .badge.offer { background: #e6f4ea; color: #137333; }
-    .company-cell { font-weight: 500; }
-    .role-cell { color: #555; font-size: 0.9rem; max-width: 280px; }
+    .badge.pending_review { background: #fff3e0; color: #e65100; }
+    .company-group {
+      background: white; border-radius: 12px; margin-bottom: 0.75rem;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08); overflow: hidden;
+    }
+    .company-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0.85rem 1rem; cursor: pointer; user-select: none;
+      border-bottom: 1px solid transparent; transition: background 0.1s;
+    }
+    .company-header:hover { background: #f9f9fb; }
+    .company-header.open { border-bottom-color: #f0f0f0; }
+    .company-name { font-weight: 600; font-size: 1rem; }
+    .company-meta { font-size: 0.8rem; color: #86868b; margin-top: 0.15rem; }
+    .company-chevron {
+      color: #86868b; font-size: 0.85rem; transition: transform 0.15s;
+    }
+    .company-header.open .company-chevron { transform: rotate(90deg); }
+    .role-list { display: none; }
+    .role-list.open { display: block; }
+    .role-row {
+      display: grid; grid-template-columns: 1fr auto auto auto;
+      gap: 1rem; align-items: center; padding: 0.7rem 1rem 0.7rem 1.5rem;
+      border-top: 1px solid #f5f5f5; cursor: pointer; transition: background 0.1s;
+    }
+    .role-row:hover { background: #f0f4ff; }
+    .role-row.active { background: #e8f0fe; }
+    .role-title { font-size: 0.92rem; color: #333; }
+    .role-title .req-id { color: #86868b; font-size: 0.8rem; margin-left: 0.35rem; }
     .role-hint { color: #86868b; font-style: italic; font-size: 0.85rem; }
-    .date-cell { color: #86868b; font-size: 0.85rem; white-space: nowrap; }
-    .emails-cell { color: #0071e3; font-size: 0.85rem; text-align: center; }
-    .empty { text-align: center; padding: 3rem; color: #86868b; }
+    .role-dates { font-size: 0.8rem; color: #86868b; white-space: nowrap; }
+    .role-emails { color: #0071e3; font-size: 0.8rem; text-align: right; white-space: nowrap; }
+    .ollama-hint { font-size: 0.8rem; color: #86868b; }
 
     /* Slide-out panel */
     .overlay {
@@ -148,6 +162,7 @@
     .timeline-dot.interview { background: #e37400; }
     .timeline-dot.rejected { background: #d93025; }
     .timeline-dot.offer { background: #137333; }
+    .timeline-dot.pending_review { background: #e65100; }
     .timeline-meta {
       display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem;
     }
@@ -176,6 +191,8 @@
     .panel-loading { text-align: center; padding: 2rem; color: #86868b; }
     @media (max-width: 768px) {
       .stats { grid-template-columns: repeat(3, 1fr); }
+      .role-row { grid-template-columns: 1fr auto; }
+      .role-dates, .role-emails { display: none; }
       header { flex-direction: column; gap: 1rem; align-items: flex-start; }
       body { padding: 1rem; }
     }
@@ -191,6 +208,9 @@
         {% endif %}
         {% if last_synced_at %}
           <span class="connected-label">Last sync: {{ last_synced_at }}</span>
+        {% endif %}
+        {% if ollama_available %}
+          <span class="ollama-hint" title="Local Ollama extraction enabled">AI extract on</span>
         {% endif %}
         {% if has_client_config and not configured %}
           <a href="{{ url_for('auth_login') }}" class="connect-btn">Connect Gmail</a>
@@ -246,52 +266,53 @@
       <div class="stat-card" data-filter="offer" onclick="filterApps('offer')">
         <div class="label">Offer</div><div class="value">{{ stats.offer }}</div>
       </div>
+      <div class="stat-card" data-filter="pending_review" onclick="filterApps('pending_review')">
+        <div class="label">Review</div><div class="value">{{ stats.pending_review }}</div>
+      </div>
     </div>
 
-    {% if applications %}
+    {% if companies %}
     <div class="search-bar">
       <input type="text" id="searchInput" placeholder="Search by company or role..." oninput="filterTable()">
     </div>
     <div class="result-count" id="resultCount">
-      Showing {{ applications|length }} applications — click a row for email history
+      Showing {{ applications|length }} applications across {{ companies|length }} companies
       {% if last_synced_at %} · last synced {{ last_synced_at }}{% endif %}
     </div>
-    <div class="table-wrapper">
-      <table id="appTable">
-        <thead>
-          <tr>
-            <th>Company</th>
-            <th>Role</th>
-            <th>Status</th>
-            <th>Applied</th>
-            <th>Last Update</th>
-            <th style="text-align:center">Emails</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for app in applications %}
-          <tr class="app-row" data-id="{{ app.id }}" data-status="{{ app.status }}"
-              data-company="{{ app.company|lower }}"
-              data-role="{{ (app.display_role or '')|lower }}"
-              onclick="openPanel({{ app.id }})">
-            <td class="company-cell">{{ app.company }}</td>
-            <td class="role-cell">
+    <div id="companyList">
+      {% for group in companies %}
+      <div class="company-group" data-company="{{ group.company|lower }}">
+        <div class="company-header open" onclick="toggleCompany(this)">
+          <div>
+            <div class="company-name">{{ group.company }}</div>
+            <div class="company-meta">{{ group.role_count }} role{{ 's' if group.role_count != 1 else '' }}</div>
+          </div>
+          <span class="company-chevron">▶</span>
+        </div>
+        <div class="role-list open">
+          {% for app in group.applications %}
+          <div class="role-row app-row" data-id="{{ app.id }}" data-status="{{ app.status }}"
+               data-company="{{ app.company|lower }}"
+               data-role="{{ (app.display_role or '')|lower }}"
+               onclick="openPanel({{ app.id }})">
+            <div class="role-title">
               {% if app.role %}
                 {{ app.role }}
               {% elif app.display_role %}
-                <span class="role-hint" title="Inferred from email subject">{{ app.display_role }}</span>
+                <span class="role-hint" title="Inferred from email">{{ app.display_role }}</span>
               {% else %}
-                —
+                <span class="role-hint">Role unknown — click to set</span>
               {% endif %}
-            </td>
-            <td><span class="badge {{ app.status }}">{{ app.status }}</span></td>
-            <td class="date-cell">{{ app.first_event_date[:10] if app.first_event_date else "—" }}</td>
-            <td class="date-cell">{{ app.last_event_date[:10] if app.last_event_date else "—" }}</td>
-            <td class="emails-cell">{{ app.event_count }} email{{ 's' if app.event_count != 1 else '' }}</td>
-          </tr>
+              {% if app.req_id %}<span class="req-id">{{ app.req_id }}</span>{% endif %}
+            </div>
+            <span class="badge {{ app.status }}">{{ app.status.replace('_', ' ') }}</span>
+            <span class="role-dates">{{ app.last_event_date[:10] if app.last_event_date else "—" }}</span>
+            <span class="role-emails">{{ app.event_count }} email{{ 's' if app.event_count != 1 else '' }}</span>
+          </div>
           {% endfor %}
-        </tbody>
-      </table>
+        </div>
+      </div>
+      {% endfor %}
     </div>
     {% else %}
     <div class="empty">
@@ -311,6 +332,7 @@
           <input type="text" id="panelRole" placeholder="Add role (e.g. Software Engineer)" />
           <span class="save-hint">↵ save</span>
         </div>
+        <div id="panelReqId" class="company-meta" style="margin-top:0.25rem"></div>
         <span class="badge" id="panelStatus"></span>
       </div>
       <button class="panel-close" onclick="closePanel()">&times;</button>
@@ -325,6 +347,11 @@
     let currentAppId = null;
     let panelEvents = [];
 
+    function toggleCompany(header) {
+      header.classList.toggle('open');
+      header.nextElementSibling.classList.toggle('open');
+    }
+
     function filterApps(status) {
       activeFilter = status;
       document.querySelectorAll('.stat-card').forEach(c =>
@@ -335,14 +362,18 @@
     function filterTable() {
       const search = document.getElementById('searchInput').value.toLowerCase();
       let visible = 0;
-      document.querySelectorAll('#appTable tbody tr').forEach(row => {
-        const ok = (activeFilter === 'all' || row.dataset.status === activeFilter) &&
-          (!search || row.dataset.company.includes(search) || row.dataset.role.includes(search));
-        row.style.display = ok ? '' : 'none';
-        if (ok) visible++;
+      document.querySelectorAll('.company-group').forEach(group => {
+        let groupVisible = 0;
+        group.querySelectorAll('.role-row').forEach(row => {
+          const ok = (activeFilter === 'all' || row.dataset.status === activeFilter) &&
+            (!search || row.dataset.company.includes(search) || row.dataset.role.includes(search));
+          row.style.display = ok ? '' : 'none';
+          if (ok) { visible++; groupVisible++; }
+        });
+        group.style.display = groupVisible > 0 ? '' : 'none';
       });
       document.getElementById('resultCount').textContent =
-        `Showing ${visible} applications — click a row to see email history`;
+        `Showing ${visible} applications — click a role for email history`;
     }
 
     function gmailUrl(messageId, subject) {
@@ -374,8 +405,9 @@
 
       document.getElementById('panelCompany').textContent = app.company;
       document.getElementById('panelRole').value = app.role || '';
+      document.getElementById('panelReqId').textContent = app.req_id ? `Req ID: ${app.req_id}` : '';
       const badge = document.getElementById('panelStatus');
-      badge.textContent = app.status;
+      badge.textContent = app.status.replace('_', ' ');
       badge.className = `badge ${app.status}`;
 
       let html = '<div class="timeline-label">Email history</div><div class="timeline">';
@@ -433,10 +465,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role }),
       });
-      const row = document.querySelector(`tr[data-id="${currentAppId}"]`);
+      const row = document.querySelector(`.role-row[data-id="${currentAppId}"]`);
       if (row) {
         row.dataset.role = role.toLowerCase();
-        row.querySelector('.role-cell').innerHTML = role || '—';
+        const title = row.querySelector('.role-title');
+        if (title) title.innerHTML = role || '<span class="role-hint">Role unknown — click to set</span>';
       }
     });
 
