@@ -6,41 +6,13 @@ from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import List, Optional, Tuple
 
+from search_queries import build_gmail_queries
+
 from dotenv import load_dotenv
 
 from gmail_auth import get_gmail_service, is_connected
 
 load_dotenv()
-
-# Gmail search query to narrow results to job-related emails only.
-# This makes sync 10-50x faster than fetching every inbox email.
-JOB_SEARCH_QUERIES = [
-    "from:greenhouse.io",
-    "from:lever.co",
-    "from:myworkday.com",
-    "from:ashbyhq.com",
-    "from:icims.com",
-    "from:smartrecruiters.com",
-    "from:jobvite.com",
-    "from:bamboohr.com",
-    "from:taleo.net",
-    "from:eightfold.ai",
-    "from:apple.com",
-    "from:email.apple.com",
-    "from:linkedin.com subject:(application OR applied OR interview OR position)",
-    "from:indeed.com subject:(application OR applied OR interview)",
-    "subject:(application received OR application confirmation)",
-    "subject:(thank you for applying)",
-    "subject:(thanks for your interest)",
-    "subject:(we received your application)",
-    "subject:(received your resume)",
-    "subject:(interview OR phone screen OR coding challenge OR technical screen)",
-    "subject:(unfortunately OR regret to inform OR not moving forward OR position has been filled)",
-    "subject:(pleased to offer OR offer letter OR excited to offer)",
-    "subject:(next steps) from:(careers OR recruiting OR talent OR jobs OR hiring)",
-    "subject:(your application) from:(careers OR recruiting OR talent OR jobs OR noreply OR no-reply)",
-    "from:(recruiting OR careers OR talent) subject:(thank OR received OR application OR resume)",
-]
 
 
 def _strip_html(html: str) -> str:
@@ -112,7 +84,8 @@ def fetch_recent_emails(since_date: Optional[date] = None, full_sync: bool = Fal
     date_filter = f"after:{effective_since.strftime('%Y/%m/%d')}"
 
     # Combine targeted job queries with OR, then AND with the date filter
-    combined_job_query = " OR ".join(f"({q})" for q in JOB_SEARCH_QUERIES)
+    job_queries = build_gmail_queries()
+    combined_job_query = " OR ".join(f"({q})" for q in job_queries)
     query = f"({combined_job_query}) {date_filter}"
 
     service = get_gmail_service()

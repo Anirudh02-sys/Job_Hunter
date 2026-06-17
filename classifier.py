@@ -2,22 +2,9 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-ATS_DOMAINS = [
-    "greenhouse-mail.io",
-    "greenhouse.io",
-    "lever.co",
-    "myworkday.com",
-    "ashbyhq.com",
-    "icims.com",
-    "smartrecruiters.com",
-    "jobvite.com",
-    "workable.com",
-    "bamboohr.com",
-    "taleo.net",
-    "eightfold.ai",
-    "rippling.com",
-    "ats.rippling.com",
-]
+from search_queries import get_ats_domains
+
+ATS_DOMAINS = get_ats_domains()
 
 # Subject-based patterns to extract company name:
 # "Thank you for applying to COMPANY" / "your application was sent to COMPANY" etc.
