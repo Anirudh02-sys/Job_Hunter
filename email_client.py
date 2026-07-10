@@ -126,6 +126,7 @@ def fetch_recent_emails(since_date: Optional[date] = None, full_sync: bool = Fal
             emails.append(
                 {
                     "message_id": msg_id,
+                    "thread_id": msg.get("threadId", ""),
                     "subject": subject,
                     "from": sender,
                     "date": email_date,

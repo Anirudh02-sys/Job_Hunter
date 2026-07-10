@@ -54,6 +54,7 @@ def init_db():
                 email_date TEXT,
                 email_body TEXT,
                 message_id TEXT UNIQUE,
+                thread_id TEXT,
                 FOREIGN KEY (application_id) REFERENCES applications(id)
             );
 
@@ -67,6 +68,8 @@ def init_db():
         cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
         if "email_body" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN email_body TEXT")
+        if "thread_id" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN thread_id TEXT")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS sync_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
@@ -241,6 +244,7 @@ def upsert_event(
     message_id: str,
     email_body: str = "",
     req_id: Optional[str] = None,
+    thread_id: str = "",
 ) -> bool:
     """Insert event if message_id is new. Returns True if inserted."""
     now = datetime.utcnow().isoformat()
@@ -256,10 +260,10 @@ def upsert_event(
 
         conn.execute(
             """
-            INSERT INTO events (application_id, type, email_subject, email_from, email_date, email_body, message_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO events (application_id, type, email_subject, email_from, email_date, email_body, message_id, thread_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (app_id, event_type, email_subject, email_from, email_date, email_body[:2000], message_id),
+            (app_id, event_type, email_subject, email_from, email_date, email_body[:2000], message_id, thread_id or None),
         )
 
         if role and not is_pending:
@@ -378,7 +382,7 @@ def get_events_for_application(app_id: int) -> List[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, type, email_subject, email_from, email_date, email_body, message_id
+            SELECT id, type, email_subject, email_from, email_date, email_body, message_id, thread_id
             FROM events
             WHERE application_id = ?
             ORDER BY email_date ASC
@@ -483,3 +487,27 @@ def set_last_synced_at(when: Optional[datetime] = None) -> None:
 def count_events() -> int:
     with get_conn() as conn:
         return conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+
+def cleanup_test_data() -> dict:
+    """Remove dev/test events accidentally inserted during development."""
+    with get_conn() as conn:
+        deleted_events = conn.execute(
+            """
+            DELETE FROM events
+            WHERE message_id LIKE 'test%'
+               OR (email_subject IN ('s', 'generic', 'generic reject') AND email_from = 'f')
+            """
+        ).rowcount
+
+        orphan_apps = conn.execute(
+            """
+            DELETE FROM applications
+            WHERE id NOT IN (SELECT DISTINCT application_id FROM events)
+               OR company IN ('TestCo', 'TestCo2')
+               OR (company = 'Amazon' AND role IN ('SDE II', 'SDE III'))
+               OR (company = 'Meta' AND role IN ('Eng A', 'Eng B', 'Engineer A', 'Engineer B', 'Role Alpha', 'Role Beta'))
+            """
+        ).rowcount
+
+        return {"deleted_events": deleted_events, "deleted_applications": orphan_apps}

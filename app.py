@@ -160,6 +160,7 @@ def sync():
                 email_date=email["date"],
                 message_id=email["message_id"],
                 email_body=email.get("body", ""),
+                thread_id=email.get("thread_id", ""),
             )
             if inserted:
                 new_count += 1

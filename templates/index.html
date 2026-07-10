@@ -376,11 +376,22 @@
         `Showing ${visible} applications — click a role for email history`;
     }
 
-    function gmailUrl(messageId, subject) {
-      if (messageId && !messageId.includes(':')) {
+    function isGmailId(id) {
+      return id && /^[0-9a-f]{10,}$/i.test(id);
+    }
+
+    function gmailUrl(messageId, threadId, subject, fromAddr) {
+      if (isGmailId(threadId)) {
+        return `https://mail.google.com/mail/u/0/#inbox/${threadId}`;
+      }
+      if (isGmailId(messageId)) {
         return `https://mail.google.com/mail/u/0/#all/${messageId}`;
       }
-      return `https://mail.google.com/mail/u/0/#search/subject%3A%22${encodeURIComponent(subject)}%22`;
+      const fromMatch = (fromAddr || '').match(/<([^>]+)>/);
+      const sender = fromMatch ? fromMatch[1] : (fromAddr || '');
+      let q = subject ? `subject:"${subject.replace(/"/g, '')}"` : '';
+      if (sender) q += (q ? ' ' : '') + `from:${sender}`;
+      return `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(q || subject || '')}`;
     }
 
     function escapeHtml(text) {
@@ -433,8 +444,8 @@
                 ${escapeHtml(preview)}${hasMore ? '<div class="timeline-body-fade"></div>' : ''}
               </div>
               ${hasMore ? `<button class="show-more" onclick="expandBody(${i})">Show more</button>` : ''}
-            ` : ''}
-            <a class="gmail-link" href="${gmailUrl(ev.message_id, ev.email_subject)}" target="_blank" rel="noopener">
+            ` : `<p style="font-size:0.85rem;color:#86868b;margin-top:0.25rem">No preview stored — use Open in Gmail.</p>`}
+            <a class="gmail-link" href="${gmailUrl(ev.message_id, ev.thread_id, ev.email_subject, ev.email_from)}" target="_blank" rel="noopener">
               Open in Gmail ↗
             </a>
           </div>`;
