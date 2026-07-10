@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -11,7 +12,9 @@ from flask import Flask, flash, jsonify, redirect, render_template, request, ses
 
 import db
 from classifier import classify_email
+from discovery import discover_opportunities, load_discovery_config
 from email_client import fetch_recent_emails, is_configured
+from matcher import load_resume_text, score_opportunity
 from ollama_extractor import is_ollama_available
 from gmail_auth import (
     create_auth_flow,
@@ -43,17 +46,96 @@ def dashboard():
     companies = db.group_applications_by_company(applications)
     stats = db.get_stats()
     last_sync = db.get_last_synced_at()
+    stale_apps = db.get_stale_applications(days=10)
     return render_template(
         "index.html",
         applications=applications,
         companies=companies,
         stats=stats,
+        stale_apps=stale_apps[:8],
+        stale_count=len(stale_apps),
         configured=is_configured(),
         has_client_config=has_client_config(),
         connected_email=get_connected_email() if is_connected() else None,
         last_synced_at=_format_eastern(last_sync) if last_sync else None,
         ollama_available=is_ollama_available(),
     )
+
+
+@app.route("/opportunities")
+def opportunities():
+    opps = db.get_opportunities()
+    for opp in opps:
+        for field in ("matched_skills", "skill_gaps"):
+            try:
+                opp[field] = json.loads(opp[field]) if opp[field] else []
+            except (json.JSONDecodeError, TypeError):
+                opp[field] = []
+    config = load_discovery_config()
+    return render_template(
+        "opportunities.html",
+        opportunities=opps,
+        watchlist=config.get("watchlist", []),
+        role_keywords=config.get("role_keywords", []),
+        has_resume=load_resume_text() is not None,
+    )
+
+
+@app.route("/discover", methods=["POST"])
+def discover():
+    try:
+        result = discover_opportunities()
+        rows = result["opportunities"]
+        for row in rows:
+            scores = score_opportunity(row.get("description", ""))
+            if scores:
+                row.update(scores)
+        inserted = db.upsert_opportunities(rows)
+        msg = (
+            f"Discovery: scanned {result['scanned']} openings, "
+            f"{len(rows)} matched your filters, {inserted} new."
+        )
+        if result["errors"]:
+            msg += f" Errors: {'; '.join(result['errors'][:3])}"
+        flash(msg, "success" if not result["errors"] else "error")
+    except Exception as e:
+        flash(f"Discovery failed: {e}", "error")
+    return redirect(url_for("opportunities"))
+
+
+@app.route("/api/opportunities/<int:opp_id>/state", methods=["PATCH"])
+def api_opportunity_state(opp_id):
+    data = request.get_json(silent=True) or {}
+    state = data.get("state", "")
+    if not db.set_opportunity_state(opp_id, state):
+        return jsonify({"error": "Invalid state or id"}), 400
+    return jsonify({"ok": True, "state": state})
+
+
+@app.route("/api/applications/<int:app_id>/followup")
+def api_followup_draft(app_id):
+    app_rec = db.get_application(app_id)
+    if not app_rec:
+        return jsonify({"error": "Not found"}), 404
+    events = db.get_events_for_application(app_id)
+    recruiter = ""
+    for ev in reversed(events):
+        sender = ev.get("email_from", "")
+        if sender and "no-reply" not in sender.lower() and "noreply" not in sender.lower():
+            recruiter = sender
+            break
+    role_part = f" for the {app_rec['role']} position" if app_rec.get("role") else ""
+    draft = (
+        f"Subject: Following up on my application{role_part}\n\n"
+        f"Hi,\n\n"
+        f"I hope you're doing well. I applied{role_part} at {app_rec['company']} "
+        f"and wanted to check in on the status of my application. "
+        f"I remain very interested in the opportunity and would be happy to share "
+        f"any additional information that would be helpful.\n\n"
+        f"Thank you for your time!\n\n"
+        f"Best regards,\nAnirudh"
+    )
+    return jsonify({"draft": draft, "recruiter": recruiter, "company": app_rec["company"]})
 
 
 @app.route("/api/applications/<int:app_id>")

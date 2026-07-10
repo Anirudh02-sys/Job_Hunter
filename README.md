@@ -36,6 +36,17 @@ Open http://localhost:5050 → click **Connect Gmail** → sign in with your @um
 
 > Note: We use port **5050**, not 5000. On macOS, port 5000 is occupied by the AirPlay Receiver, which returns a blank/403 page.
 
+## Opportunities (role discovery + fit scoring)
+
+The **Opportunities** page (link in the dashboard header) discovers open US roles from public ATS APIs (Greenhouse, Lever, Ashby) — no LinkedIn scraping, no ToS risk.
+
+1. Edit `discovery_config.json`: set your `role_keywords` and company `watchlist`.
+2. Save your resume as plain text to `resume.txt` (gitignored; used locally for fit scoring).
+3. Click **Discover Roles** — each match gets a fit score, matched skills, and skill gaps.
+4. Mark roles Save / Applied / Hide.
+
+The dashboard also shows a **"Needs a follow-up"** panel for applications with no email activity in 10+ days, with one-click copyable follow-up drafts.
+
 ## How it works
 
 - OAuth opens Google's login in your browser (Okta/2FA works normally there)

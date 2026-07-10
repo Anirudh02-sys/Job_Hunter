@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "role_keywords": [
+    "software engineer",
+    "machine learning",
+    "ml engineer",
+    "ai engineer",
+    "data scientist",
+    "data engineer",
+    "backend",
+    "full stack",
+    "python"
+  ],
+  "exclude_keywords": [
+    "staff",
+    "principal",
+    "director",
+    "manager, ",
+    "intern"
+  ],
+  "us_only": true,
+  "watchlist": [
+    { "company": "Stripe", "ats": "greenhouse", "slug": "stripe" },
+    { "company": "Databricks", "ats": "greenhouse", "slug": "databricks" },
+    { "company": "Figma", "ats": "greenhouse", "slug": "figma" },
+    { "company": "Robinhood", "ats": "greenhouse", "slug": "robinhood" },
+    { "company": "Airbnb", "ats": "greenhouse", "slug": "airbnb" },
+    { "company": "Pinterest", "ats": "greenhouse", "slug": "pinterest" },
+    { "company": "Anthropic", "ats": "greenhouse", "slug": "anthropic" },
+    { "company": "Ramp", "ats": "ashby", "slug": "ramp" },
+    { "company": "Palantir", "ats": "lever", "slug": "palantir" },
+    { "company": "Notion", "ats": "ashby", "slug": "notion" },
+    { "company": "Linear", "ats": "ashby", "slug": "linear" },
+    { "company": "OpenAI", "ats": "ashby", "slug": "openai" }
+  ]
+}

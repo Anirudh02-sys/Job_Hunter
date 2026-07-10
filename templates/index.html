@@ -105,6 +105,25 @@
     .role-dates { font-size: 0.8rem; color: #86868b; white-space: nowrap; }
     .role-emails { color: #0071e3; font-size: 0.8rem; text-align: right; white-space: nowrap; }
     .ollama-hint { font-size: 0.8rem; color: #86868b; }
+    .nav-link { color: #0071e3; text-decoration: none; font-size: 0.9rem; font-weight: 500; }
+    .nav-link:hover { text-decoration: underline; }
+    .nudges {
+      background: #fff8e6; border: 1px solid #f5d66e; border-radius: 12px;
+      padding: 1rem 1.25rem; margin-bottom: 1.5rem;
+    }
+    .nudges h2 { font-size: 0.95rem; margin-bottom: 0.5rem; }
+    .nudge-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 0.4rem 0; font-size: 0.88rem; border-top: 1px solid #f5ecd0;
+    }
+    .nudge-row:first-of-type { border-top: none; }
+    .nudge-info { color: #555; }
+    .nudge-days { color: #b06000; font-weight: 600; }
+    .nudge-btn {
+      font-size: 0.78rem; padding: 0.25rem 0.65rem; border-radius: 6px;
+      border: 1px solid #e0c96a; background: white; cursor: pointer; white-space: nowrap;
+    }
+    .nudge-btn:hover { background: #fdf3d5; }
 
     /* Slide-out panel */
     .overlay {
@@ -203,6 +222,7 @@
     <header>
       <h1>Job Application Tracker</h1>
       <div class="header-actions">
+        <a class="nav-link" href="{{ url_for('opportunities') }}">Opportunities →</a>
         {% if connected_email %}
           <span class="connected-label">{{ connected_email }}</span>
         {% endif %}
@@ -270,6 +290,21 @@
         <div class="label">Review</div><div class="value">{{ stats.pending_review }}</div>
       </div>
     </div>
+
+    {% if stale_apps %}
+    <div class="nudges">
+      <h2>Needs a follow-up ({{ stale_count }} stale application{{ 's' if stale_count != 1 else '' }})</h2>
+      {% for s in stale_apps %}
+      <div class="nudge-row">
+        <span class="nudge-info">
+          <strong>{{ s.company }}</strong>{% if s.role %} — {{ s.role }}{% endif %}
+          · <span class="nudge-days">{{ s.days_stale if s.days_stale is not none else '10+' }} days</span> since last email
+        </span>
+        <button class="nudge-btn" onclick="copyFollowup({{ s.id }}, this)">Copy follow-up draft</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
 
     {% if companies %}
     <div class="search-bar">
@@ -485,6 +520,21 @@
     });
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
+
+    async function copyFollowup(appId, btn) {
+      const res = await fetch(`/api/applications/${appId}/followup`);
+      if (!res.ok) return;
+      const data = await res.json();
+      let text = data.draft;
+      if (data.recruiter) text = `To: ${data.recruiter}\n${text}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Copied ✓';
+      } catch {
+        btn.textContent = 'Copy failed';
+      }
+      setTimeout(() => { btn.textContent = 'Copy follow-up draft'; }, 2000);
+    }
   </script>
 </body>
 </html>

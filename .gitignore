@@ -2,6 +2,7 @@
 *.db
 token.json
 credentials.json
+resume.txt
 __pycache__/
 *.pyc
 .venv/

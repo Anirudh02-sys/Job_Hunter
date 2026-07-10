@@ -1,7 +1,7 @@
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -61,6 +61,22 @@ def init_db():
             CREATE TABLE IF NOT EXISTS sync_metadata (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS opportunities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                external_id TEXT UNIQUE,
+                company TEXT NOT NULL,
+                title TEXT NOT NULL,
+                location TEXT,
+                url TEXT,
+                description TEXT,
+                posted_at TEXT,
+                fit_score INTEGER,
+                matched_skills TEXT,
+                skill_gaps TEXT,
+                state TEXT NOT NULL DEFAULT 'new',
+                first_seen TEXT NOT NULL
             );
             """
         )
@@ -511,3 +527,107 @@ def cleanup_test_data() -> dict:
         ).rowcount
 
         return {"deleted_events": deleted_events, "deleted_applications": orphan_apps}
+
+
+def upsert_opportunities(rows: List[dict]) -> int:
+    """Insert newly discovered opportunities; refresh fit data on existing ones."""
+    now = datetime.utcnow().isoformat()
+    inserted = 0
+    with get_conn() as conn:
+        for row in rows:
+            existing = conn.execute(
+                "SELECT id FROM opportunities WHERE external_id = ?",
+                (row["external_id"],),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE opportunities
+                    SET fit_score = ?, matched_skills = ?, skill_gaps = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        row.get("fit_score"),
+                        row.get("matched_skills"),
+                        row.get("skill_gaps"),
+                        existing["id"],
+                    ),
+                )
+                continue
+            conn.execute(
+                """
+                INSERT INTO opportunities
+                    (external_id, company, title, location, url, description,
+                     posted_at, fit_score, matched_skills, skill_gaps, state, first_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
+                """,
+                (
+                    row["external_id"],
+                    row["company"],
+                    row["title"],
+                    row.get("location", ""),
+                    row.get("url", ""),
+                    row.get("description", ""),
+                    row.get("posted_at", ""),
+                    row.get("fit_score"),
+                    row.get("matched_skills"),
+                    row.get("skill_gaps"),
+                    now,
+                ),
+            )
+            inserted += 1
+    return inserted
+
+
+def get_opportunities(include_dismissed: bool = False) -> List[dict]:
+    with get_conn() as conn:
+        where = "" if include_dismissed else "WHERE state != 'dismissed'"
+        rows = conn.execute(
+            f"""
+            SELECT id, external_id, company, title, location, url,
+                   fit_score, matched_skills, skill_gaps, state, posted_at, first_seen
+            FROM opportunities
+            {where}
+            ORDER BY fit_score DESC NULLS LAST, first_seen DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def set_opportunity_state(opp_id: int, state: str) -> bool:
+    if state not in ("new", "saved", "applied", "dismissed"):
+        return False
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE opportunities SET state = ? WHERE id = ?", (state, opp_id)
+        )
+        return cur.rowcount > 0
+
+
+def get_stale_applications(days: int = 10) -> List[dict]:
+    """Active applications whose latest email is older than *days* — follow-up candidates."""
+    cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT a.id, a.company, a.role, a.status, a.last_event_date,
+                   (SELECT email_from FROM events WHERE application_id = a.id
+                    ORDER BY email_date DESC LIMIT 1) as last_from
+            FROM applications a
+            WHERE a.status IN ('applied', 'interview')
+              AND a.last_event_date IS NOT NULL
+              AND a.last_event_date < ?
+            ORDER BY a.last_event_date ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            app = dict(row)
+            try:
+                last = datetime.fromisoformat(app["last_event_date"].replace("Z", "+00:00"))
+                app["days_stale"] = (datetime.now(last.tzinfo) - last).days
+            except (ValueError, AttributeError):
+                app["days_stale"] = None
+            result.append(app)
+        return result

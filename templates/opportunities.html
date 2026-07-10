@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Opportunities — Job Application Tracker</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f5f5f7; color: #1d1d1f; line-height: 1.5; padding: 2rem;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+    h1 { font-size: 1.75rem; font-weight: 600; }
+    .nav-link { color: #0071e3; text-decoration: none; font-size: 0.9rem; }
+    .nav-link:hover { text-decoration: underline; }
+    .actions { display: flex; gap: 0.75rem; align-items: center; }
+    .btn {
+      border: none; padding: 0.6rem 1.2rem; border-radius: 8px;
+      font-size: 0.95rem; cursor: pointer; font-weight: 500;
+      background: #0071e3; color: white;
+    }
+    .btn:hover { background: #0077ed; }
+    .flash { padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: 0.9rem; }
+    .flash.success { background: #d4edda; color: #155724; }
+    .flash.error { background: #f8d7da; color: #721c24; }
+    .hint-banner {
+      background: #fff8e6; border: 1px solid #f5d66e; border-radius: 12px;
+      padding: 1rem 1.25rem; margin-bottom: 1.25rem; font-size: 0.9rem;
+    }
+    .hint-banner code { background: #f5f5f7; padding: 0.1rem 0.35rem; border-radius: 4px; }
+    .meta-line { font-size: 0.85rem; color: #86868b; margin-bottom: 1rem; }
+    .opp-card {
+      background: white; border-radius: 12px; padding: 1rem 1.25rem;
+      margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+      display: grid; grid-template-columns: 1fr auto; gap: 1rem; align-items: start;
+    }
+    .opp-card.dimmed { opacity: 0.5; }
+    .opp-title { font-weight: 600; font-size: 1rem; }
+    .opp-title a { color: #1d1d1f; text-decoration: none; }
+    .opp-title a:hover { color: #0071e3; }
+    .opp-company { color: #0071e3; font-weight: 500; }
+    .opp-loc { font-size: 0.85rem; color: #86868b; margin-top: 0.15rem; }
+    .skills { margin-top: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    .skill {
+      font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px;
+      background: #e6f4ea; color: #137333;
+    }
+    .skill.gap { background: #fce8e6; color: #d93025; }
+    .fit-col { text-align: right; min-width: 130px; }
+    .fit-score { font-size: 1.5rem; font-weight: 700; }
+    .fit-score.high { color: #137333; }
+    .fit-score.mid { color: #e37400; }
+    .fit-score.low { color: #86868b; }
+    .fit-label { font-size: 0.7rem; color: #86868b; text-transform: uppercase; letter-spacing: 0.05em; }
+    .state-btns { margin-top: 0.6rem; display: flex; gap: 0.4rem; justify-content: flex-end; }
+    .state-btn {
+      font-size: 0.75rem; padding: 0.25rem 0.6rem; border-radius: 6px;
+      border: 1px solid #ddd; background: white; cursor: pointer;
+    }
+    .state-btn:hover { background: #f0f4ff; }
+    .state-btn.active { background: #0071e3; color: white; border-color: #0071e3; }
+    .empty { text-align: center; padding: 3rem; color: #86868b; background: white; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Opportunities</h1>
+        <a class="nav-link" href="{{ url_for('dashboard') }}">← Back to applications</a>
+      </div>
+      <div class="actions">
+        <form action="{{ url_for('discover') }}" method="post" style="margin:0">
+          <button type="submit" class="btn">Discover Roles</button>
+        </form>
+      </div>
+    </header>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="flash {{ category }}">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    {% if not has_resume %}
+    <div class="hint-banner">
+      <strong>Add your resume for fit scores:</strong> save your resume as plain text to
+      <code>resume.txt</code> in the project folder, then click Discover Roles again.
+      Everything runs locally — nothing is uploaded.
+    </div>
+    {% endif %}
+
+    <div class="meta-line">
+      Watching {{ watchlist|length }} companies · filtering for: {{ role_keywords|join(', ') }}
+      · edit <code>discovery_config.json</code> to change
+    </div>
+
+    {% if opportunities %}
+      {% for opp in opportunities %}
+      <div class="opp-card {% if opp.state == 'applied' %}dimmed{% endif %}" id="opp-{{ opp.id }}">
+        <div>
+          <div class="opp-title">
+            <span class="opp-company">{{ opp.company }}</span> —
+            {% if opp.url %}<a href="{{ opp.url }}" target="_blank" rel="noopener">{{ opp.title }} ↗</a>
+            {% else %}{{ opp.title }}{% endif %}
+          </div>
+          <div class="opp-loc">{{ opp.location or "Location unlisted" }}</div>
+          {% if opp.matched_skills or opp.skill_gaps %}
+          <div class="skills">
+            {% for s in opp.matched_skills[:8] %}<span class="skill">{{ s }}</span>{% endfor %}
+            {% for s in opp.skill_gaps[:5] %}<span class="skill gap">{{ s }}</span>{% endfor %}
+          </div>
+          {% endif %}
+        </div>
+        <div class="fit-col">
+          {% if opp.fit_score is not none %}
+            <div class="fit-score {% if opp.fit_score >= 60 %}high{% elif opp.fit_score >= 35 %}mid{% else %}low{% endif %}">{{ opp.fit_score }}%</div>
+            <div class="fit-label">fit</div>
+          {% endif %}
+          <div class="state-btns">
+            <button class="state-btn {% if opp.state == 'saved' %}active{% endif %}"
+                    onclick="setState({{ opp.id }}, 'saved', this)">Save</button>
+            <button class="state-btn {% if opp.state == 'applied' %}active{% endif %}"
+                    onclick="setState({{ opp.id }}, 'applied', this)">Applied</button>
+            <button class="state-btn" onclick="setState({{ opp.id }}, 'dismissed', this, true)">Hide</button>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+    <div class="empty">
+      <p>No opportunities yet.</p>
+      <p style="margin-top:0.5rem">Click <strong>Discover Roles</strong> to scan your watchlist companies.</p>
+    </div>
+    {% endif %}
+  </div>
+
+  <script>
+    async function setState(id, state, btn, remove) {
+      const res = await fetch(`/api/opportunities/${id}/state`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state }),
+      });
+      if (!res.ok) return;
+      const card = document.getElementById(`opp-${id}`);
+      if (remove) { card.remove(); return; }
+      card.querySelectorAll('.state-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      card.classList.toggle('dimmed', state === 'applied');
+    }
+  </script>
+</body>
+</html>
